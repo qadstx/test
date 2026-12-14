@@ -457,13 +457,14 @@ def render_calendar_page(mode: str, df_tasks: pd.DataFrame, df_tags: pd.DataFram
         new_start = changed_ev.get("start")
         if changed_id and new_start:
             new_due = parse_cal_date(new_start)
-            mask = df_tasks["id"] == changed_id
+            updated = df_tasks.copy()
+            mask = updated["id"] == changed_id
             if mask.any():
-                old_due = df_tasks.loc[mask, "Due"].iloc[0]
+                old_due = updated.loc[mask, "Due"].iloc[0]
                 if old_due != new_due:
-                    task_name = df_tasks.loc[mask, "Task"].iloc[0]
-                    df_tasks.loc[mask, "Due"] = new_due
-                    save_to_github(df_tasks, df_tags, f"Move task '{task_name}' to {new_due}")
+                    task_name = updated.loc[mask, "Task"].iloc[0]
+                    updated.loc[mask, "Due"] = new_due
+                    save_to_github(updated, df_tags, f"Move task '{task_name}' to {new_due}")
                     st.toast(f"ย้าย '{task_name}' ไปวันที่ {new_due} แล้ว ✅")
                     st.rerun()
 
@@ -475,7 +476,7 @@ def render_calendar_page(mode: str, df_tasks: pd.DataFrame, df_tags: pd.DataFram
             row = matched.iloc[0]
             st.divider()
             st.subheader(f"✏️ จัดการงาน: {row['Task']}")
-            with st.form(key=f"cal_edit_{mode}_{clicked_id}"):
+            with st.form(key=f"cal_edit_{mode}_{clicked_id}_{st.session_state.data_ver}"):
                 cc1, cc2, cc3, cc4, cc5 = st.columns([2.6, 1.6, 1.5, 1.5, 1.6])
                 ce_task = cc1.text_input("ชื่องาน", value=row["Task"])
                 tag_opts = all_tag_list if row["Tag"] in all_tag_list else all_tag_list + [row["Tag"]]
@@ -499,21 +500,22 @@ def render_calendar_page(mode: str, df_tasks: pd.DataFrame, df_tags: pd.DataFram
                 del_btn = b2.form_submit_button("🗑️ ลบงานนี้", use_container_width=True)
 
                 if save_btn:
-                    mask = df_tasks["id"] == str(clicked_id)
-                    df_tasks.loc[mask, "Task"] = ce_task.strip() or row["Task"]
-                    df_tasks.loc[mask, "Tag"] = ce_tag
-                    df_tasks.loc[mask, "PIC"] = ce_pic.strip()
-                    df_tasks.loc[mask, "Urgent"] = ce_urgent
-                    df_tasks.loc[mask, "Due"] = None if ce_no_due else ce_due
-                    df_tasks.loc[mask, "Status"] = ce_status
-                    df_tasks.loc[mask, "Note"] = ce_note.strip()
-                    save_to_github(df_tasks, df_tags, f"Edit from calendar: {ce_task.strip()}")
+                    updated = df_tasks.copy()
+                    mask = updated["id"] == str(clicked_id)
+                    updated.loc[mask, "Task"] = ce_task.strip() or row["Task"]
+                    updated.loc[mask, "Tag"] = ce_tag
+                    updated.loc[mask, "PIC"] = ce_pic.strip()
+                    updated.loc[mask, "Urgent"] = ce_urgent
+                    updated.loc[mask, "Due"] = None if ce_no_due else ce_due
+                    updated.loc[mask, "Status"] = ce_status
+                    updated.loc[mask, "Note"] = ce_note.strip()
+                    save_to_github(updated, df_tags, f"Edit from calendar: {ce_task.strip()}")
                     st.toast("อัปเดตงานจากปฏิทินแล้ว ✅")
                     st.rerun()
 
                 if del_btn:
-                    df_tasks = df_tasks[df_tasks["id"] != str(clicked_id)].reset_index(drop=True)
-                    save_to_github(df_tasks, df_tags, f"Delete from calendar: {row['Task']}")
+                    updated = df_tasks[df_tasks["id"] != str(clicked_id)].reset_index(drop=True)
+                    save_to_github(updated, df_tags, f"Delete from calendar: {row['Task']}")
                     st.toast("ลบงานเรียบร้อยแล้ว 🗑️")
                     st.rerun()
 
@@ -707,8 +709,8 @@ if page == "📋 Task List":
                 if in_tag_table:
                     h_up.write("")
                     if h_up.button("⬆️", key=f"up_list_{tag_name}", disabled=(v_idx == 0), help="ขยับ Tag ขึ้น"):
-                        df_tags = swap_two_tags(df_tags, tag_name, visible_tags[v_idx - 1])
-                        save_to_github(df_tasks, df_tags, f"Move tag up: {tag_name}")
+                        updated_tags = swap_two_tags(df_tags, tag_name, visible_tags[v_idx - 1])
+                        save_to_github(df_tasks, updated_tags, f"Move tag up: {tag_name}")
                         st.rerun()
 
                     h_dn.write("")
@@ -718,19 +720,21 @@ if page == "📋 Task List":
                         disabled=(v_idx == len(visible_tags) - 1),
                         help="ขยับ Tag ลง",
                     ):
-                        df_tags = swap_two_tags(df_tags, tag_name, visible_tags[v_idx + 1])
-                        save_to_github(df_tasks, df_tags, f"Move tag down: {tag_name}")
+                        updated_tags = swap_two_tags(df_tags, tag_name, visible_tags[v_idx + 1])
+                        save_to_github(df_tasks, updated_tags, f"Move tag down: {tag_name}")
                         st.rerun()
 
                     btn_label = "🔓 เปิด Tag" if is_tag_hidden else "📦 ปิดจบ/ซ่อน"
                     h2.write("")
                     if h2.button(btn_label, key=f"arch_tag_{tag_name}", use_container_width=True):
-                        df_tags.loc[df_tags["Tag"] == tag_name, "Hidden"] = not is_tag_hidden
+                        updated_tags = df_tags.copy()
+                        updated_tags.loc[updated_tags["Tag"] == tag_name, "Hidden"] = not is_tag_hidden
                         action = "Unhide" if is_tag_hidden else "Archive"
-                        save_to_github(df_tasks, df_tags, f"{action} tag: {tag_name}")
+                        save_to_github(df_tasks, updated_tags, f"{action} tag: {tag_name}")
                         st.toast(f"{'เปิดแสดง' if is_tag_hidden else 'ซ่อน'} Tag '{tag_name}' แล้ว ✅")
                         st.rerun()
 
+                ver = st.session_state.data_ver
                 for _, row in group.iterrows():
                     tid = row["id"]
                     is_done = row["Status"] == "Done"
@@ -749,29 +753,32 @@ if page == "📋 Task List":
 
                         r1, r_urg, r2, r_pic, r3, r4, r5, r6 = st.columns([0.4, 0.65, 2.9, 1.4, 1.3, 1.5, 0.6, 0.5])
 
-                        # 1. Done Checkbox
+                        # 1. Done Checkbox (ผูก ver กันตีกับ Dropdown)
                         checked = r1.checkbox(
                             "",
                             value=is_done,
-                            key=f"chk_{tid}",
+                            key=f"chk_{tid}_{ver}",
                             label_visibility="collapsed",
                             help="ติ๊กเมื่อเสร็จแล้ว (Done)",
                         )
                         if checked != is_done:
-                            df_tasks.loc[df_tasks["id"] == tid, "Status"] = "Done" if checked else "Pending"
-                            save_to_github(df_tasks, df_tags, f"Toggle status: {row['Task']}")
+                            updated = df_tasks.copy()
+                            updated.loc[updated["id"] == tid, "Status"] = "Done" if checked else "Pending"
+                            save_to_github(updated, df_tags, f"Toggle status: {row['Task']}")
+                            st.toast(f"อัปเดตสถานะ '{row['Task']}' แล้ว ✅")
                             st.rerun()
 
-                        # 2. Urgent Checkbox
+                        # 2. Urgent Checkbox (ผูก ver กันตีกับ Popover)
                         urg_checked = r_urg.checkbox(
                             "🔥",
                             value=is_urgent,
-                            key=f"urg_{tid}",
+                            key=f"urg_{tid}_{ver}",
                             help="ติ๊กถ้าเป็นงานด่วน (Urgent)",
                         )
                         if urg_checked != is_urgent:
-                            df_tasks.loc[df_tasks["id"] == tid, "Urgent"] = urg_checked
-                            save_to_github(df_tasks, df_tags, f"Toggle urgent: {row['Task']}")
+                            updated = df_tasks.copy()
+                            updated.loc[updated["id"] == tid, "Urgent"] = urg_checked
+                            save_to_github(updated, df_tags, f"Toggle urgent: {row['Task']}")
                             st.rerun()
 
                         # 3. Task Name + Urgent Badge + Note
@@ -807,17 +814,19 @@ if page == "📋 Task List":
                             STATUS_OPTIONS,
                             index=current_idx,
                             format_func=lambda x: STATUS_LABELS[x],
-                            key=f"st_{tid}_{st.session_state.data_ver}",
+                            key=f"st_{tid}_{ver}",
                             label_visibility="collapsed",
                         )
                         if chosen_st != eff_st:
-                            df_tasks.loc[df_tasks["id"] == tid, "Status"] = chosen_st
-                            save_to_github(df_tasks, df_tags, f"Change status: {row['Task']} -> {chosen_st}")
+                            updated = df_tasks.copy()
+                            updated.loc[updated["id"] == tid, "Status"] = chosen_st
+                            save_to_github(updated, df_tags, f"Change status: {row['Task']} -> {chosen_st}")
+                            st.toast(f"เปลี่ยนเป็น {STATUS_LABELS[chosen_st]} แล้ว ✅")
                             st.rerun()
 
                         # 7. Edit Popover
                         with r5.popover("✏️", use_container_width=True):
-                            with st.form(key=f"edit_form_{tid}"):
+                            with st.form(key=f"edit_form_{tid}_{ver}"):
                                 st.markdown("**แก้ไขรายละเอียดงาน**")
                                 e_task = st.text_input("ชื่องาน", value=row["Task"])
                                 tag_opts = all_tag_list if row["Tag"] in all_tag_list else all_tag_list + [row["Tag"]]
@@ -834,22 +843,23 @@ if page == "📋 Task List":
                                 )
                                 e_note = st.text_area("Note", value=row["Note"], height=90)
                                 if st.form_submit_button("💾 บันทึก", type="primary", use_container_width=True):
-                                    mask = df_tasks["id"] == tid
-                                    df_tasks.loc[mask, "Task"] = e_task.strip() or row["Task"]
-                                    df_tasks.loc[mask, "Tag"] = e_tag
-                                    df_tasks.loc[mask, "PIC"] = e_pic.strip()
-                                    df_tasks.loc[mask, "Urgent"] = e_urgent
-                                    df_tasks.loc[mask, "Due"] = None if e_no_due else e_due
-                                    df_tasks.loc[mask, "Status"] = e_status
-                                    df_tasks.loc[mask, "Note"] = e_note.strip()
-                                    save_to_github(df_tasks, df_tags, f"Edit task: {e_task.strip()}")
+                                    updated = df_tasks.copy()
+                                    mask = updated["id"] == tid
+                                    updated.loc[mask, "Task"] = e_task.strip() or row["Task"]
+                                    updated.loc[mask, "Tag"] = e_tag
+                                    updated.loc[mask, "PIC"] = e_pic.strip()
+                                    updated.loc[mask, "Urgent"] = e_urgent
+                                    updated.loc[mask, "Due"] = None if e_no_due else e_due
+                                    updated.loc[mask, "Status"] = e_status
+                                    updated.loc[mask, "Note"] = e_note.strip()
+                                    save_to_github(updated, df_tags, f"Edit task: {e_task.strip()}")
                                     st.toast("บันทึกการแก้ไขแล้ว ✅")
                                     st.rerun()
 
                         # 8. Delete Button
-                        if r6.button("🗑️", key=f"del_{tid}", help="ลบงานนี้"):
-                            df_tasks = df_tasks[df_tasks["id"] != tid].reset_index(drop=True)
-                            save_to_github(df_tasks, df_tags, f"Delete task: {row['Task']}")
+                        if r6.button("🗑️", key=f"del_{tid}_{ver}", help="ลบงานนี้"):
+                            updated = df_tasks[df_tasks["id"] != tid].reset_index(drop=True)
+                            save_to_github(updated, df_tags, f"Delete task: {row['Task']}")
                             st.rerun()
 
 
@@ -873,36 +883,38 @@ elif page == "⚙️ Tag & Color Settings":
         add_t = s3.form_submit_button("💾 บันทึก Tag", type="primary", use_container_width=True)
         if add_t and t_name.strip():
             name_clean = t_name.strip()
-            if name_clean in df_tags["Tag"].values:
-                df_tags.loc[df_tags["Tag"] == name_clean, "Color"] = t_color
-                df_tags.loc[df_tags["Tag"] == name_clean, "Hidden"] = False
+            updated_tags = df_tags.copy()
+            if name_clean in updated_tags["Tag"].values:
+                updated_tags.loc[updated_tags["Tag"] == name_clean, "Color"] = t_color
+                updated_tags.loc[updated_tags["Tag"] == name_clean, "Hidden"] = False
             else:
-                df_tags = pd.concat(
-                    [df_tags, pd.DataFrame([{"Tag": name_clean, "Color": t_color, "Hidden": False}])],
+                updated_tags = pd.concat(
+                    [updated_tags, pd.DataFrame([{"Tag": name_clean, "Color": t_color, "Hidden": False}])],
                     ignore_index=True,
                 )
-            save_to_github(df_tasks, df_tags, f"Update tag: {name_clean}")
+            save_to_github(df_tasks, updated_tags, f"Update tag: {name_clean}")
             st.toast(f"เซฟ Tag '{name_clean}' ลง GitHub แล้ว ✅")
             st.rerun()
 
     st.divider()
     total_tags = len(df_tags)
+    ver = st.session_state.data_ver
     for idx, row in df_tags.iterrows():
         c_ord, c1, c2, c3, c4 = st.columns([1.6, 2.6, 1.0, 1.5, 0.8])
         tag_name = row["Tag"]
 
         o1, o2, o3 = c_ord.columns(3)
-        if o1.button("⏫", key=f"top_tag_{idx}_{tag_name}", disabled=(idx == 0), help="ดันขึ้นบนสุด"):
-            df_tags = move_tag_order(df_tags, tag_name, "top")
-            save_to_github(df_tasks, df_tags, f"Move tag to top: {tag_name}")
+        if o1.button("⏫", key=f"top_tag_{idx}_{tag_name}_{ver}", disabled=(idx == 0), help="ดันขึ้นบนสุด"):
+            updated_tags = move_tag_order(df_tags, tag_name, "top")
+            save_to_github(df_tasks, updated_tags, f"Move tag to top: {tag_name}")
             st.rerun()
-        if o2.button("⬆️", key=f"up_tag_{idx}_{tag_name}", disabled=(idx == 0), help="เลื่อนขึ้น"):
-            df_tags = move_tag_order(df_tags, tag_name, "up")
-            save_to_github(df_tasks, df_tags, f"Move tag up: {tag_name}")
+        if o2.button("⬆️", key=f"up_tag_{idx}_{tag_name}_{ver}", disabled=(idx == 0), help="เลื่อนขึ้น"):
+            updated_tags = move_tag_order(df_tags, tag_name, "up")
+            save_to_github(df_tasks, updated_tags, f"Move tag up: {tag_name}")
             st.rerun()
-        if o3.button("⬇️", key=f"dn_tag_{idx}_{tag_name}", disabled=(idx == total_tags - 1), help="เลื่อนลง"):
-            df_tags = move_tag_order(df_tags, tag_name, "down")
-            save_to_github(df_tasks, df_tags, f"Move tag down: {tag_name}")
+        if o3.button("⬇️", key=f"dn_tag_{idx}_{tag_name}_{ver}", disabled=(idx == total_tags - 1), help="เลื่อนลง"):
+            updated_tags = move_tag_order(df_tags, tag_name, "down")
+            save_to_github(df_tasks, updated_tags, f"Move tag down: {tag_name}")
             st.rerun()
 
         bg = row["Color"]
@@ -914,19 +926,21 @@ elif page == "⚙️ Tag & Color Settings":
             f'font-weight:600;opacity:{"0.55" if is_hidden else "1"};">{badge_txt}</span>',
             unsafe_allow_html=True,
         )
-        new_c = c2.color_picker("", bg, key=f"cp_{idx}_{tag_name}", label_visibility="collapsed")
+        new_c = c2.color_picker("", bg, key=f"cp_{idx}_{tag_name}_{ver}", label_visibility="collapsed")
         if new_c != bg:
-            df_tags.loc[idx, "Color"] = new_c
-            save_to_github(df_tasks, df_tags, f"Change color: {tag_name}")
+            updated_tags = df_tags.copy()
+            updated_tags.loc[idx, "Color"] = new_c
+            save_to_github(df_tasks, updated_tags, f"Change color: {tag_name}")
             st.rerun()
 
         toggle_label = "🔓 เปิดใช้งาน" if is_hidden else "📦 ปิดจบ/ซ่อน"
-        if c3.button(toggle_label, key=f"hide_tag_{idx}_{tag_name}", use_container_width=True):
-            df_tags.loc[idx, "Hidden"] = not is_hidden
-            save_to_github(df_tasks, df_tags, f"Toggle hidden tag: {tag_name}")
+        if c3.button(toggle_label, key=f"hide_tag_{idx}_{tag_name}_{ver}", use_container_width=True):
+            updated_tags = df_tags.copy()
+            updated_tags.loc[idx, "Hidden"] = not is_hidden
+            save_to_github(df_tasks, updated_tags, f"Toggle hidden tag: {tag_name}")
             st.rerun()
 
-        if c4.button("ลบ", key=f"del_tag_{idx}_{tag_name}", use_container_width=True):
-            df_tags = df_tags[df_tags["Tag"] != tag_name].reset_index(drop=True)
-            save_to_github(df_tasks, df_tags, f"Delete tag: {tag_name}")
+        if c4.button("ลบ", key=f"del_tag_{idx}_{tag_name}_{ver}", use_container_width=True):
+            updated_tags = df_tags[df_tags["Tag"] != tag_name].reset_index(drop=True)
+            save_to_github(df_tasks, updated_tags, f"Delete tag: {tag_name}")
             st.rerun()
