@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import io
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -218,15 +219,22 @@ def swap_two_tags(df: pd.DataFrame, tag_a: str, tag_b: str) -> pd.DataFrame:
     return df.iloc[order].reset_index(drop=True)
 
 
-# --- GitHub Read / Write Functions ---
+# --- GitHub Read / Write Functions (with SHA cache & 409 Auto-Retry) ---
 def get_github_file():
-    r = requests.get(API_URL, headers=HEADERS, params={"ref": BRANCH}, timeout=15)
+    r = requests.get(
+        API_URL,
+        headers={**HEADERS, "Cache-Control": "no-cache"},
+        params={"ref": BRANCH, "_": int(time.time() * 1000)},
+        timeout=15,
+    )
     if r.status_code == 404:
+        st.session_state.file_sha = None
         return EMPTY_TASKS.copy(), DEFAULT_TAGS.copy(), None
     if not r.ok:
         st.error(f"GitHub Read Error {r.status_code}: {r.text}")
         st.stop()
     data = r.json()
+    st.session_state.file_sha = data["sha"]
     raw_bytes = base64.b64decode(data["content"])
     excel = pd.ExcelFile(io.BytesIO(raw_bytes), engine="openpyxl")
 
@@ -239,8 +247,6 @@ def get_github_file():
 def save_to_github(df_tasks: pd.DataFrame, df_tags: pd.DataFrame, commit_msg="Update tasks"):
     df_tasks = normalize_tasks(df_tasks)
     df_tags = normalize_tags(df_tags)
-    r_check = requests.get(API_URL, headers=HEADERS, params={"ref": BRANCH}, timeout=15)
-    sha = r_check.json()["sha"] if r_check.status_code == 200 else None
 
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
@@ -248,22 +254,50 @@ def save_to_github(df_tasks: pd.DataFrame, df_tags: pd.DataFrame, commit_msg="Up
         df_tags.to_excel(writer, sheet_name="Tags", index=False)
 
     encoded = base64.b64encode(output.getvalue()).decode("utf-8")
-    payload = {
-        "message": commit_msg,
-        "content": encoded,
-        "branch": BRANCH,
-    }
-    if sha:
-        payload["sha"] = sha
 
-    r_put = requests.put(API_URL, headers=HEADERS, json=payload, timeout=15)
-    if not r_put.ok:
-        st.error(f"GitHub Save Error {r_put.status_code}: {r_put.text}")
-        st.stop()
+    sha = st.session_state.get("file_sha")
+    if not sha:
+        r_check = requests.get(
+            API_URL,
+            headers={**HEADERS, "Cache-Control": "no-cache"},
+            params={"ref": BRANCH, "_": int(time.time() * 1000)},
+            timeout=15,
+        )
+        sha = r_check.json()["sha"] if r_check.status_code == 200 else None
 
-    st.session_state.df_tasks = df_tasks
-    st.session_state.df_tags = df_tags
-    st.session_state.data_ver = st.session_state.get("data_ver", 0) + 1
+    r_put = None
+    for attempt in range(3):
+        payload = {
+            "message": commit_msg,
+            "content": encoded,
+            "branch": BRANCH,
+        }
+        if sha:
+            payload["sha"] = sha
+
+        r_put = requests.put(API_URL, headers=HEADERS, json=payload, timeout=15)
+        if r_put.ok:
+            st.session_state.file_sha = r_put.json().get("content", {}).get("sha")
+            st.session_state.df_tasks = df_tasks
+            st.session_state.df_tags = df_tags
+            st.session_state.data_ver = st.session_state.get("data_ver", 0) + 1
+            return
+
+        if r_put.status_code == 409 and attempt < 2:
+            time.sleep(0.5)
+            r_refresh = requests.get(
+                API_URL,
+                headers={**HEADERS, "Cache-Control": "no-cache"},
+                params={"ref": BRANCH, "_": int(time.time() * 1000)},
+                timeout=15,
+            )
+            if r_refresh.status_code == 200:
+                sha = r_refresh.json()["sha"]
+            continue
+        break
+
+    st.error(f"GitHub Save Error {r_put.status_code}: {r_put.text}")
+    st.stop()
 
 
 def get_effective_status(row) -> str:
@@ -297,7 +331,6 @@ def render_calendar_page(mode: str, df_tasks: pd.DataFrame, df_tags: pd.DataFram
         show_hidden_tags_cal = True
     else:
         non_meeting_tags = [t for t in all_tag_list if not is_meeting_tag(t)]
-        # รวม Tag ที่อาจมีใน Tasks แต่ยังไม่ได้เพิ่มในหน้า Settings
         extra_tags = [t for t in df_tasks["Tag"].unique() if not is_meeting_tag(t) and t not in non_meeting_tags]
         filterable_tags = non_meeting_tags + extra_tags
 
@@ -897,4 +930,3 @@ elif page == "⚙️ Tag & Color Settings":
             df_tags = df_tags[df_tags["Tag"] != tag_name].reset_index(drop=True)
             save_to_github(df_tasks, df_tags, f"Delete tag: {tag_name}")
             st.rerun()
-        
